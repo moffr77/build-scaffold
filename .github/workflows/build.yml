@@ -71,10 +71,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v$(tr -d ' \n\r\t' < VERSION)"; fi
-          ART=$(ls dist/* | head -1)
-          sha256sum "$ART"
+          # everything in dist/ goes up, so the digest file cannot be picked
+          # as "the" artifact and published on its own
+          ls -l dist/
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ART" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" "$ART" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "بناء آلي من ${{ github.sha }}"
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "بناء آلي من ${{ github.sha }}"
           fi
