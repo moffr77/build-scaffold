@@ -1,0 +1,80 @@
+name: build
+
+# One build path, one version. A clean clone runs `bash build.sh` and gets what
+# this workflow publishes: the release asset is the output of this workflow.
+#
+# Two jobs on purpose: `publish` can only download the artifact from its own run,
+# so nothing can be published without a build. Signing is optional — with no
+# secret the build still succeeds and ships the same artifact unsigned, because a
+# build that dies on a missing secret is correct for the secret and fatal for the
+# clone.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the built artifact on the release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (no arguments)
+        env:
+          SIGNING_B64: ${{ secrets.SIGNING_B64 }}
+          KS_PASS: ${{ secrets.KS_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: bash build.sh
+
+      - name: Guard — VERSION, artifact and tag must agree
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then bash tools/check-version.sh "${GITHUB_REF_NAME}"; else bash tools/check-version.sh; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: artifact
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: artifact
+          path: dist
+
+      - name: Guard again, on the artifact that will be published
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then bash tools/check-version.sh "${GITHUB_REF_NAME}"; else bash tools/check-version.sh; fi
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v$(tr -d ' \n\r\t' < VERSION)"; fi
+          ART=$(ls dist/* | head -1)
+          sha256sum "$ART"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ART" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$ART" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "بناء آلي من ${{ github.sha }}"
+          fi
